@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: ratelens_test
+          POSTGRES_USER: ratelens
+          POSTGRES_PASSWORD: ratelens
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U ratelens -d ratelens_test"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+      redis:
+        image: redis:7.4
+        ports: [6379:6379]
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 3s --health-retries 10
+    env:
+      DB_CONNECTION: pgsql
+      DB_HOST: 127.0.0.1
+      DB_PORT: 5432
+      DB_DATABASE: ratelens_test
+      DB_USERNAME: ratelens
+      DB_PASSWORD: ratelens
+      CACHE_STORE: array
+      REDIS_HOST: 127.0.0.1
+      REDIS_PORT: 6379
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          extensions: bcmath, intl, pdo_pgsql, redis
+          coverage: none
+      - run: composer install --prefer-dist --no-interaction --optimize-autoloader
+      - run: cp .env.example .env
+      - run: php artisan key:generate
+      - run: php artisan test
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npx --yes @redocly/cli lint public/openapi.yaml

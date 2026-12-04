@@ -1,0 +1,97 @@
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    working_dir: /var/www/html
+    volumes:
+      - .:/var/www/html
+      - vendor_data:/var/www/html/vendor
+      - storage_data:/var/www/html/storage
+      - bootstrap_cache_data:/var/www/html/bootstrap/cache
+    env_file: .env
+    # One-off commands (docker compose exec app php artisan ...) run as root and can leave
+    # root-owned files in storage; php-fpm workers run as www-data and must be able to write there.
+    command: ["sh", "-c", "chown -R www-data:www-data storage bootstrap/cache && exec php-fpm"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  test:
+    profiles: ["testing"]
+    build:
+      context: .
+      dockerfile: Dockerfile
+    working_dir: /var/www/html
+    volumes:
+      - .:/var/www/html
+      - vendor_data:/var/www/html/vendor
+      # Separate storage: the test run must not write into the app's storage volume.
+      - test_storage_data:/var/www/html/storage
+    # Fresh bootstrap cache on every run, so package discovery always matches vendor.
+    tmpfs:
+      - /var/www/html/bootstrap/cache
+    env_file: .env
+    environment:
+      APP_ENV: testing
+      CACHE_STORE: array
+      DB_CONNECTION: sqlite
+      DB_DATABASE: ":memory:"
+      DB_URL: ""
+      QUEUE_CONNECTION: sync
+      SESSION_DRIVER: array
+    depends_on:
+      redis:
+        condition: service_healthy
+    command: ["php", "artisan", "test"]
+
+  web:
+    image: nginx:1.28-alpine
+    ports:
+      - "${APP_PORT:-8080}:80"
+    volumes:
+      - .:/var/www/html:ro
+      - ./docker/nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      app:
+        condition: service_started
+        restart: true
+
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: ${DB_DATABASE:-ratelens}
+      POSTGRES_USER: ${DB_USERNAME:-ratelens}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-ratelens}
+    ports:
+      - "${DB_FORWARD_PORT:-5433}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USERNAME:-ratelens} -d ${DB_DATABASE:-ratelens}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7.4-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "${REDIS_FORWARD_PORT:-6380}:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  vendor_data:
+  storage_data:
+  bootstrap_cache_data:
+  test_storage_data:
+  postgres_data:
+  redis_data:

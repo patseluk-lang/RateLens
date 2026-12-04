@@ -1,0 +1,336 @@
+openapi: 3.1.0
+info:
+  title: RateLens API
+  version: 1.0.0
+  description: Public REST API for reference exchange rates and period analysis. Rates are provided by Frankfurter and are not live trading quotes.
+  license:
+    name: MIT
+    identifier: MIT
+servers:
+  - url: http://127.0.0.1:8080/api/v1
+    description: Local Docker Compose instance
+security: []
+tags:
+  - name: Health
+    description: Application readiness and dependency status.
+  - name: Currencies
+    description: Supported currency codes and names.
+  - name: Rates
+    description: Latest, historical, and period rate observations.
+  - name: Conversion
+    description: Amount conversion using a reference rate.
+  - name: Analysis
+    description: Summary statistics for a currency pair over time.
+paths:
+  /health:
+    get:
+      tags: [Health]
+      operationId: getHealth
+      summary: Check application and dependency health
+      responses:
+        '200':
+          description: All required services are available.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/HealthResponse' }
+        '503':
+          description: PostgreSQL or Redis is unavailable. The body shows which one.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/HealthResponse' }
+  /currencies:
+    get:
+      tags: [Currencies]
+      operationId: listCurrencies
+      summary: List supported currencies
+      parameters:
+        - name: search
+          in: query
+          schema: { type: string, maxLength: 40 }
+      responses:
+        '200':
+          description: Currency codes and names.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/Currency' }
+                  meta: { $ref: '#/components/schemas/Meta' }
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /rates/latest:
+    get:
+      tags: [Rates]
+      operationId: getLatestRates
+      summary: Get the latest available rates for a base currency
+      parameters:
+        - $ref: '#/components/parameters/Base'
+        - $ref: '#/components/parameters/Symbols'
+      responses:
+        '200':
+          description: Latest rates, with actual publication dates per quote.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RatesResponse' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /rates/historical:
+    get:
+      tags: [Rates]
+      operationId: getHistoricalRates
+      summary: Get rates for a requested historical date
+      parameters:
+        - name: date
+          in: query
+          required: true
+          schema: { type: string, format: date }
+        - $ref: '#/components/parameters/Base'
+        - $ref: '#/components/parameters/Symbols'
+      responses:
+        '200':
+          description: Rates with the actual date returned by the provider.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RatesResponse' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /rates/timeseries:
+    get:
+      tags: [Rates]
+      operationId: getRateTimeseries
+      summary: Get daily observations for one currency pair
+      parameters:
+        - name: start_date
+          in: query
+          required: true
+          schema: { type: string, format: date }
+        - name: end_date
+          in: query
+          schema: { type: string, format: date, description: Defaults to today. }
+        - $ref: '#/components/parameters/Base'
+        - name: symbols
+          in: query
+          required: true
+          description: One quote currency code.
+          schema: { type: string, pattern: '^[A-Z0-9]{3}$' }
+      responses:
+        '200':
+          description: Observations returned by the provider, without synthetic weekend values.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      base: { type: string }
+                      quote: { type: string }
+                      rates:
+                        type: array
+                        items: { $ref: '#/components/schemas/Observation' }
+                  meta: { $ref: '#/components/schemas/Meta' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /convert:
+    get:
+      tags: [Conversion]
+      operationId: convertAmount
+      summary: Convert an amount using a reference rate
+      parameters:
+        - name: from
+          in: query
+          required: true
+          schema: { type: string, pattern: '^[A-Z0-9]{3}$' }
+        - name: to
+          in: query
+          required: true
+          schema: { type: string, pattern: '^[A-Z0-9]{3}$' }
+        - name: amount
+          in: query
+          required: true
+          schema: { type: string, pattern: '^(?:0|[1-9][0-9]{0,12})(?:\\.[0-9]{1,8})?$' }
+        - name: date
+          in: query
+          schema: { type: string, format: date }
+        - name: precision
+          in: query
+          schema: { type: integer, minimum: 0, maximum: 8, default: 2 }
+      responses:
+        '200':
+          description: Converted amount and the applied rate.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      from: { type: string }
+                      to: { type: string }
+                      amount: { type: string }
+                      rate: { type: string }
+                      converted_amount: { type: string }
+                      date: { type: string, format: date }
+                  meta: { $ref: '#/components/schemas/Meta' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /analysis/change:
+    get:
+      tags: [Analysis]
+      operationId: analyzeRateChange
+      summary: Analyze change in a currency pair over a period
+      parameters:
+        - $ref: '#/components/parameters/Base'
+        - name: quote
+          in: query
+          required: true
+          schema: { type: string, pattern: '^[A-Z0-9]{3}$' }
+        - name: start_date
+          in: query
+          required: true
+          schema: { type: string, format: date }
+        - name: end_date
+          in: query
+          required: true
+          schema: { type: string, format: date }
+      responses:
+        '200':
+          description: Summary statistics based on available daily observations.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      base: { type: string }
+                      quote: { type: string }
+                      start_date: { type: string, format: date }
+                      end_date: { type: string, format: date }
+                      first_rate: { type: string }
+                      first_rate_date: { type: string, format: date }
+                      last_rate: { type: string }
+                      last_rate_date: { type: string, format: date }
+                      absolute_change: { type: string }
+                      percent_change: { type: string }
+                      min_rate: { type: string }
+                      max_rate: { type: string }
+                      average_rate: { type: string }
+                      observations: { type: integer }
+                  meta: { $ref: '#/components/schemas/Meta' }
+        '404':
+          description: Fewer than two observations are available.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+components:
+  parameters:
+    Base:
+      name: base
+      in: query
+      required: true
+      schema: { type: string, pattern: '^[A-Z0-9]{3}$' }
+    Symbols:
+      name: symbols
+      in: query
+      description: Comma-separated quote currency codes. Omit to request all available quotes.
+      schema: { type: string, example: 'USD,GBP' }
+  schemas:
+    HealthResponse:
+      type: object
+      properties:
+        data:
+          type: object
+          properties:
+            app: { type: string, enum: [ok] }
+            database: { type: string, enum: [ok, unavailable] }
+            redis: { type: string, enum: [ok, unavailable] }
+    Currency:
+      type: object
+      required: [code, name]
+      properties:
+        code: { type: string, pattern: '^[A-Z0-9]{3}$' }
+        name: { type: string }
+    Meta:
+      type: object
+      properties:
+        source: { type: string, example: Frankfurter }
+        stale: { type: boolean }
+    RatesResponse:
+      type: object
+      properties:
+        data:
+          type: object
+          properties:
+            base: { type: string }
+            date: { type: string, format: date }
+            rates:
+              type: object
+              additionalProperties: { type: string }
+            rate_dates:
+              type: object
+              additionalProperties: { type: string, format: date }
+        meta: { $ref: '#/components/schemas/Meta' }
+    Observation:
+      type: object
+      properties:
+        base: { type: string }
+        quote: { type: string }
+        date: { type: string, format: date }
+        rate: { type: string }
+    ErrorResponse:
+      type: object
+      properties:
+        error:
+          type: object
+          properties:
+            code: { type: string }
+            message: { type: string }
+            details: { type: object, additionalProperties: true }
+  responses:
+    ValidationError:
+      description: Invalid query parameters.
+      headers:
+        X-Request-ID:
+          schema: { type: string }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+    NotFound:
+      description: Currency or rate data was not found.
+      headers:
+        X-Request-ID:
+          schema: { type: string }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+    ServiceUnavailable:
+      description: A required dependency is unavailable or no cached or stored rate can be served.
+      headers:
+        X-Request-ID:
+          schema: { type: string }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+    RateLimited:
+      description: The request limit for this client has been reached.
+      headers:
+        X-Request-ID:
+          schema: { type: string }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
