@@ -89,16 +89,33 @@ class RateLensApiTest extends TestCase
             ->assertJsonPath('data.date', '2025-11-28');
     }
 
-    public function test_same_currency_conversion_does_not_call_provider(): void
+    public function test_same_currency_conversion_does_not_request_rates(): void
     {
-        Http::fake(['https://api.frankfurter.dev/v2/rates*' => Http::response([])]);
+        Http::fake([
+            'https://api.frankfurter.dev/v2/currencies*' => Http::response([
+                ['iso_code' => 'EUR', 'name' => 'Euro'],
+            ]),
+        ]);
 
         $this->getJson('/api/v1/convert?from=EUR&to=EUR&amount=10.5')
             ->assertOk()
             ->assertJsonPath('data.rate', '1.000000000000')
             ->assertJsonPath('data.converted_amount', '10.50');
 
-        Http::assertNothingSent();
+        Http::assertNotSent(fn ($request) => str_contains($request->url(), '/rates'));
+    }
+
+    public function test_same_currency_conversion_rejects_an_unknown_code(): void
+    {
+        Http::fake([
+            'https://api.frankfurter.dev/v2/currencies*' => Http::response([
+                ['iso_code' => 'EUR', 'name' => 'Euro'],
+            ]),
+        ]);
+
+        $this->getJson('/api/v1/convert?from=XYZ&to=XYZ&amount=10')
+            ->assertNotFound()
+            ->assertJsonPath('error.code', 'CURRENCY_OR_RATE_NOT_FOUND');
     }
 
     public function test_invalid_currency_is_returned_in_the_documented_error_shape(): void
@@ -173,5 +190,118 @@ class RateLensApiTest extends TestCase
         $this->getJson('/api/v1/convert?from=EUR&to=USD&amount=10')
             ->assertNotFound()
             ->assertJsonPath('error.code', 'CURRENCY_OR_RATE_NOT_FOUND');
+    }
+
+    public function test_api_keeps_answering_when_redis_is_down(): void
+    {
+        config([
+            'cache.default' => 'redis',
+            'database.redis.default.port' => 1,
+            'database.redis.default.max_retries' => 0,
+            'database.redis.cache.port' => 1,
+            'database.redis.cache.max_retries' => 0,
+        ]);
+        Http::fake([
+            'https://api.frankfurter.dev/v2/rates*' => Http::response([
+                ['date' => '2025-11-28', 'base' => 'EUR', 'quote' => 'USD', 'rate' => 1.1645],
+            ]),
+        ]);
+
+        $this->getJson('/api/v1/rates/latest?base=EUR&symbols=USD')
+            ->assertOk()
+            ->assertJsonPath('data.rates.USD', '1.164500000000');
+
+        $this->getJson('/api/v1/health')
+            ->assertStatus(503)
+            ->assertJsonPath('data.redis', 'unavailable');
+    }
+
+    public function test_currency_search_filters_by_code_or_name_and_stores_the_catalog(): void
+    {
+        Http::fake([
+            'https://api.frankfurter.dev/v2/currencies*' => Http::response([
+                ['iso_code' => 'EUR', 'name' => 'Euro'],
+                ['iso_code' => 'UAH', 'name' => 'Ukrainian Hryvnia'],
+                ['iso_code' => 'USD', 'name' => 'United States Dollar'],
+            ]),
+        ]);
+
+        $this->getJson('/api/v1/currencies?search=hryv')
+            ->assertOk()
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.code', 'UAH');
+
+        $this->assertDatabaseHas('currencies', ['code' => 'USD', 'name' => 'United States Dollar']);
+    }
+
+    public function test_historical_fallback_uses_the_closest_earlier_stored_rate(): void
+    {
+        Currency::query()->create(['code' => 'EUR', 'name' => 'Euro']);
+        Currency::query()->create(['code' => 'USD', 'name' => 'United States Dollar']);
+        foreach (['2025-11-20' => '1.150000000000', '2025-11-27' => '1.160000000000', '2025-12-01' => '1.170000000000'] as $date => $rate) {
+            ExchangeRate::query()->create([
+                'base_currency' => 'EUR',
+                'quote_currency' => 'USD',
+                'rate_date' => $date,
+                'rate' => $rate,
+                'provider' => 'frankfurter',
+            ]);
+        }
+        Http::fake(['https://api.frankfurter.dev/v2/rates*' => Http::response([], 503)]);
+
+        $this->getJson('/api/v1/rates/historical?date=2025-11-29&base=EUR&symbols=USD')
+            ->assertOk()
+            ->assertJsonPath('data.rates.USD', '1.160000000000')
+            ->assertJsonPath('data.rate_dates.USD', '2025-11-27')
+            ->assertJsonPath('meta.stale', true);
+    }
+
+    public function test_future_date_is_rejected(): void
+    {
+        $tomorrow = now()->addDay()->toDateString();
+
+        $this->getJson("/api/v1/rates/historical?date={$tomorrow}&base=EUR")
+            ->assertUnprocessable()
+            ->assertJsonPath('error.code', 'VALIDATION_ERROR');
+    }
+
+    public function test_timeseries_longer_than_ten_years_is_rejected_without_calling_provider(): void
+    {
+        Http::fake();
+
+        $this->getJson('/api/v1/rates/timeseries?start_date=2010-01-01&end_date=2025-01-01&base=EUR&symbols=USD')
+            ->assertUnprocessable()
+            ->assertJsonPath('error.code', 'VALIDATION_ERROR');
+
+        Http::assertNothingSent();
+    }
+
+    public function test_analysis_needs_at_least_two_observations(): void
+    {
+        Http::fake([
+            'https://api.frankfurter.dev/v2/rates*' => Http::response([
+                ['date' => '2025-11-03', 'base' => 'EUR', 'quote' => 'USD', 'rate' => 1.1],
+            ]),
+        ]);
+
+        $this->getJson('/api/v1/analysis/change?base=EUR&quote=USD&start_date=2025-11-03&end_date=2025-11-03')
+            ->assertNotFound()
+            ->assertJsonPath('error.code', 'CURRENCY_OR_RATE_NOT_FOUND');
+    }
+
+    public function test_repeated_request_is_served_from_cache(): void
+    {
+        Http::fake([
+            'https://api.frankfurter.dev/v2/rates*' => Http::response([
+                ['date' => '2025-11-28', 'base' => 'EUR', 'quote' => 'USD', 'rate' => 1.1645],
+            ]),
+        ]);
+
+        $this->getJson('/api/v1/rates/latest?base=EUR&symbols=USD')->assertOk();
+        $this->getJson('/api/v1/rates/latest?base=eur&symbols=usd')
+            ->assertOk()
+            ->assertJsonPath('data.rates.USD', '1.164500000000');
+
+        Http::assertSentCount(1);
     }
 }

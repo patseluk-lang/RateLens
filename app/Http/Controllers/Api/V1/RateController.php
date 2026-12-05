@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Controller;
 use App\Exceptions\RateNotFoundException;
+use App\Services\CurrencyCatalogService;
 use App\Services\RateService;
 use App\Support\Decimal;
 use Illuminate\Http\Request;
@@ -58,7 +59,7 @@ class RateController extends Controller
         ]);
     }
 
-    public function convert(Request $request, RateService $rates)
+    public function convert(Request $request, RateService $rates, CurrencyCatalogService $catalog)
     {
         $this->normalize($request);
         $validated = $request->validate([
@@ -74,9 +75,16 @@ class RateController extends Controller
         $precision = (int) ($validated['precision'] ?? 2);
 
         if ($from === $to) {
+            // No rate is needed, but the code must still be a real currency.
+            $known = $catalog->all();
+
+            if (! in_array($from, array_column($known['currencies'], 'code'), true)) {
+                throw new RateNotFoundException('Currency was not found.');
+            }
+
             $rate = '1.000000000000';
             $date = $validated['date'] ?? now()->toDateString();
-            $stale = false;
+            $stale = $known['stale'];
         } else {
             $result = isset($validated['date'])
                 ? $rates->historical($validated['date'], $from, [$to])

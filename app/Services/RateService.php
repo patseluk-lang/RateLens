@@ -6,7 +6,10 @@ use App\Exceptions\UpstreamUnavailableException;
 use App\Exceptions\RateNotFoundException;
 use App\Models\ExchangeRate;
 use App\Support\Decimal;
+use Closure;
+use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Support\Facades\Cache;
+use RedisException;
 use Throwable;
 
 class RateService
@@ -68,16 +71,31 @@ class RateService
     ): array {
         sort($quotes);
         $key = 'ratelens.'.$kind.'.'.hash('sha256', json_encode([$query, $quotes]));
-        try {
-            $cached = Cache::get($key);
-        } catch (Throwable) {
-            $cached = null;
-        }
 
-        if (is_array($cached)) {
+        if (is_array($cached = $this->cached($key))) {
             return ['data' => $cached, 'stale' => false];
         }
 
+        // Identical requests arriving together wait for the first one to fill the cache
+        // instead of all calling Frankfurter at once.
+        return $this->onePerKey($key, function () use ($key, $query, $ttl, $base, $quotes, $requestedDate, $multipleDates) {
+            if (is_array($cached = $this->cached($key))) {
+                return ['data' => $cached, 'stale' => false];
+            }
+
+            return $this->fetch($key, $query, $ttl, $base, $quotes, $requestedDate, $multipleDates);
+        });
+    }
+
+    private function fetch(
+        string $key,
+        array $query,
+        int $ttl,
+        string $base,
+        array $quotes,
+        ?string $requestedDate,
+        bool $multipleDates,
+    ): array {
         try {
             $rows = $this->normalizeRows($this->client->rates($query), $base);
 
@@ -108,6 +126,28 @@ class RateService
             }
 
             return ['data' => $this->shape($rows, $base, $multipleDates), 'stale' => true];
+        }
+    }
+
+    private function cached(string $key): mixed
+    {
+        try {
+            return Cache::get($key);
+        } catch (Throwable) {
+            return null;
+        }
+    }
+
+    /**
+     * Runs the callback while holding a cache lock for the key. If the lock cannot be
+     * taken in time, or the cache store is down, the callback runs without the lock.
+     */
+    private function onePerKey(string $key, Closure $callback): array
+    {
+        try {
+            return Cache::lock($key.'.lock', 20)->block(10, $callback);
+        } catch (LockTimeoutException|RedisException) {
+            return $callback();
         }
     }
 
