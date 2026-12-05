@@ -7,8 +7,8 @@ info:
     name: MIT
     identifier: MIT
 servers:
-  - url: http://127.0.0.1:8080/api/v1
-    description: Local Docker Compose instance
+  - url: /api/v1
+    description: The host that serves this document
 security: []
 tags:
   - name: Health
