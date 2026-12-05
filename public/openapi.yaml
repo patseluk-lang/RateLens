@@ -2,7 +2,7 @@ openapi: 3.1.0
 info:
   title: RateLens API
   version: 1.0.0
-  description: Public REST API for reference exchange rates and period analysis. Rates are provided by Frankfurter and are not live trading quotes.
+  description: Public REST API for reference exchange rates and period analysis. Rates are provided by Frankfurter and are not live trading quotes. Dates up to tomorrow are accepted, because some central banks publish the next day's rate in advance.
   license:
     name: MIT
     identifier: MIT
@@ -33,11 +33,13 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/HealthResponse' }
+              example: { data: { app: ok, database: ok, redis: ok } }
         '503':
           description: PostgreSQL or Redis is unavailable. The body shows which one.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/HealthResponse' }
+              example: { data: { app: ok, database: ok, redis: unavailable } }
   /currencies:
     get:
       tags: [Currencies]
@@ -59,10 +61,11 @@ paths:
                     type: array
                     items: { $ref: '#/components/schemas/Currency' }
                   meta: { $ref: '#/components/schemas/Meta' }
-        '503':
-          $ref: '#/components/responses/ServiceUnavailable'
-        '429':
-          $ref: '#/components/responses/RateLimited'
+              example:
+                data: [{ code: UAH, name: Ukrainian Hryvnia }]
+                meta: { source: Frankfurter, stale: false }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
   /rates/latest:
     get:
       tags: [Rates]
@@ -77,8 +80,16 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/RatesResponse' }
+              example:
+                data:
+                  base: EUR
+                  date: '2026-12-06'
+                  rates: { GBP: '0.833900000000', USD: '1.082200000000' }
+                  rate_dates: { GBP: '2026-12-06', USD: '2026-12-06' }
+                meta: { source: Frankfurter, stale: false }
         '404': { $ref: '#/components/responses/NotFound' }
         '422': { $ref: '#/components/responses/ValidationError' }
+        '429': { $ref: '#/components/responses/RateLimited' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
   /rates/historical:
     get:
@@ -98,8 +109,16 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/RatesResponse' }
+              example:
+                data:
+                  base: EUR
+                  date: '2025-11-29'
+                  rates: { USD: '1.158300000000' }
+                  rate_dates: { USD: '2025-11-29' }
+                meta: { source: Frankfurter, stale: false }
         '404': { $ref: '#/components/responses/NotFound' }
         '422': { $ref: '#/components/responses/ValidationError' }
+        '429': { $ref: '#/components/responses/RateLimited' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
   /rates/timeseries:
     get:
@@ -119,7 +138,7 @@ paths:
           in: query
           required: true
           description: One quote currency code.
-          schema: { type: string, pattern: '^[A-Z0-9]{3}$' }
+          schema: { type: string, pattern: '^[A-Za-z0-9]{3}$' }
       responses:
         '200':
           description: Observations returned by the provider, without synthetic weekend values.
@@ -137,8 +156,18 @@ paths:
                         type: array
                         items: { $ref: '#/components/schemas/Observation' }
                   meta: { $ref: '#/components/schemas/Meta' }
+              example:
+                data:
+                  base: EUR
+                  quote: UAH
+                  rates:
+                    - { base: EUR, quote: UAH, date: '2025-11-24', rate: '48.801000000000' }
+                    - { base: EUR, quote: UAH, date: '2025-11-25', rate: '48.892000000000' }
+                    - { base: EUR, quote: UAH, date: '2025-11-26', rate: '49.010000000000' }
+                meta: { source: Frankfurter, stale: false }
         '404': { $ref: '#/components/responses/NotFound' }
         '422': { $ref: '#/components/responses/ValidationError' }
+        '429': { $ref: '#/components/responses/RateLimited' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
   /convert:
     get:
@@ -149,11 +178,11 @@ paths:
         - name: from
           in: query
           required: true
-          schema: { type: string, pattern: '^[A-Z0-9]{3}$' }
+          schema: { type: string, pattern: '^[A-Za-z0-9]{3}$' }
         - name: to
           in: query
           required: true
-          schema: { type: string, pattern: '^[A-Z0-9]{3}$' }
+          schema: { type: string, pattern: '^[A-Za-z0-9]{3}$' }
         - name: amount
           in: query
           required: true
@@ -182,8 +211,18 @@ paths:
                       converted_amount: { type: string }
                       date: { type: string, format: date }
                   meta: { $ref: '#/components/schemas/Meta' }
+              example:
+                data:
+                  from: EUR
+                  to: UAH
+                  amount: '125.50'
+                  rate: '48.941000000000'
+                  converted_amount: '6142.10'
+                  date: '2025-11-28'
+                meta: { source: Frankfurter, stale: false }
         '404': { $ref: '#/components/responses/NotFound' }
         '422': { $ref: '#/components/responses/ValidationError' }
+        '429': { $ref: '#/components/responses/RateLimited' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
   /analysis/change:
     get:
@@ -195,7 +234,7 @@ paths:
         - name: quote
           in: query
           required: true
-          schema: { type: string, pattern: '^[A-Z0-9]{3}$' }
+          schema: { type: string, pattern: '^[A-Za-z0-9]{3}$' }
         - name: start_date
           in: query
           required: true
@@ -230,12 +269,32 @@ paths:
                       average_rate: { type: string }
                       observations: { type: integer }
                   meta: { $ref: '#/components/schemas/Meta' }
+              example:
+                data:
+                  base: EUR
+                  quote: USD
+                  start_date: '2025-11-01'
+                  end_date: '2025-11-30'
+                  first_rate: '1.157800000000'
+                  first_rate_date: '2025-11-01'
+                  last_rate: '1.158400000000'
+                  last_rate_date: '2025-11-30'
+                  absolute_change: '0.000600000000'
+                  percent_change: '0.05182242'
+                  min_rate: '1.150000000000'
+                  max_rate: '1.163400000000'
+                  average_rate: '1.156690000000'
+                  observations: 30
+                meta: { source: Frankfurter, stale: false }
         '404':
           description: Fewer than two observations are available.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ErrorResponse' }
+              example:
+                error: { code: CURRENCY_OR_RATE_NOT_FOUND, message: At least two observations are required for analysis. }
         '422': { $ref: '#/components/responses/ValidationError' }
+        '429': { $ref: '#/components/responses/RateLimited' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
 components:
   parameters:
@@ -243,7 +302,8 @@ components:
       name: base
       in: query
       required: true
-      schema: { type: string, pattern: '^[A-Z0-9]{3}$' }
+      description: Base currency code. Case-insensitive.
+      schema: { type: string, pattern: '^[A-Za-z0-9]{3}$' }
     Symbols:
       name: symbols
       in: query
@@ -263,7 +323,7 @@ components:
       type: object
       required: [code, name]
       properties:
-        code: { type: string, pattern: '^[A-Z0-9]{3}$' }
+        code: { type: string, pattern: '^[A-Za-z0-9]{3}$' }
         name: { type: string }
     Meta:
       type: object
@@ -303,13 +363,25 @@ components:
             details: { type: object, additionalProperties: true }
   responses:
     ValidationError:
-      description: Invalid query parameters.
+      description: Invalid query parameters, a date later than tomorrow or a date range longer than 10 years.
       headers:
         X-Request-ID:
           schema: { type: string }
       content:
         application/json:
           schema: { $ref: '#/components/schemas/ErrorResponse' }
+          examples:
+            invalidField:
+              summary: A parameter fails validation
+              value:
+                error:
+                  code: VALIDATION_ERROR
+                  message: The given data was invalid.
+                  details: { base: [The base field format is invalid.] }
+            rangeTooLong:
+              summary: The date range is longer than 10 years
+              value:
+                error: { code: VALIDATION_ERROR, message: Date range cannot exceed 10 years. }
     NotFound:
       description: Currency or rate data was not found.
       headers:
@@ -318,19 +390,27 @@ components:
       content:
         application/json:
           schema: { $ref: '#/components/schemas/ErrorResponse' }
+          example:
+            error: { code: CURRENCY_OR_RATE_NOT_FOUND, message: Frankfurter did not find the requested currency or rate. }
     ServiceUnavailable:
-      description: A required dependency is unavailable or no cached or stored rate can be served.
+      description: Frankfurter is unavailable and no cached or stored rate can be served.
       headers:
         X-Request-ID:
           schema: { type: string }
       content:
         application/json:
           schema: { $ref: '#/components/schemas/ErrorResponse' }
+          example:
+            error: { code: UPSTREAM_UNAVAILABLE, message: Rate data is temporarily unavailable. }
     RateLimited:
-      description: The request limit for this client has been reached.
+      description: The limit of 60 requests per minute for this client has been reached.
       headers:
         X-Request-ID:
           schema: { type: string }
+        Retry-After:
+          schema: { type: integer }
       content:
         application/json:
           schema: { $ref: '#/components/schemas/ErrorResponse' }
+          example:
+            error: { code: RATE_LIMITED, message: Too Many Attempts. }

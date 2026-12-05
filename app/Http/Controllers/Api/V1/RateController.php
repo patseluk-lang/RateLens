@@ -30,7 +30,7 @@ class RateController extends Controller
     {
         $this->normalize($request);
         $validated = $request->validate([
-            'date' => ['required', 'date_format:Y-m-d', 'before_or_equal:today'],
+            'date' => ['required', 'date_format:Y-m-d', 'before_or_equal:tomorrow'],
             'base' => ['required', 'regex:/^[A-Z0-9]{3}$/'],
             'symbols' => ['nullable', 'string', 'max:250'],
         ]);
@@ -44,8 +44,8 @@ class RateController extends Controller
     {
         $this->normalize($request);
         $validated = $request->validate([
-            'start_date' => ['required', 'date_format:Y-m-d', 'before_or_equal:today'],
-            'end_date' => ['nullable', 'date_format:Y-m-d', 'after_or_equal:start_date', 'before_or_equal:today'],
+            'start_date' => ['required', 'date_format:Y-m-d', 'before_or_equal:tomorrow'],
+            'end_date' => ['nullable', 'date_format:Y-m-d', 'after_or_equal:start_date', 'before_or_equal:tomorrow'],
             'base' => ['required', 'regex:/^[A-Z0-9]{3}$/'],
             'symbols' => ['required', 'string', 'max:3', 'regex:/^[A-Z0-9]{3}$/'],
         ]);
@@ -66,7 +66,7 @@ class RateController extends Controller
             'from' => ['required', 'regex:/^[A-Z0-9]{3}$/'],
             'to' => ['required', 'regex:/^[A-Z0-9]{3}$/'],
             'amount' => ['required', 'numeric', 'min:0', 'max:1000000000000', 'regex:/^(?:0|[1-9][0-9]{0,12})(?:\\.[0-9]{1,8})?$/'],
-            'date' => ['nullable', 'date_format:Y-m-d', 'before_or_equal:today'],
+            'date' => ['nullable', 'date_format:Y-m-d', 'before_or_equal:tomorrow'],
             'precision' => ['nullable', 'integer', 'min:0', 'max:8'],
         ]);
         $from = $validated['from'];

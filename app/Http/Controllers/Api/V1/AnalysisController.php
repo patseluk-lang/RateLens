@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api\V1;
 use App\Http\Controllers\Controller;
 use App\Exceptions\RateNotFoundException;
 use App\Services\RateService;
+use App\Support\Decimal;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 
@@ -21,8 +22,8 @@ class AnalysisController extends Controller
         $validated = $request->validate([
             'base' => ['required', 'regex:/^[A-Z0-9]{3}$/'],
             'quote' => ['required', 'regex:/^[A-Z0-9]{3}$/', 'different:base'],
-            'start_date' => ['required', 'date_format:Y-m-d', 'before_or_equal:today'],
-            'end_date' => ['required', 'date_format:Y-m-d', 'after_or_equal:start_date', 'before_or_equal:today'],
+            'start_date' => ['required', 'date_format:Y-m-d', 'before_or_equal:tomorrow'],
+            'end_date' => ['required', 'date_format:Y-m-d', 'after_or_equal:start_date', 'before_or_equal:tomorrow'],
         ]);
 
         if (Carbon::parse($validated['start_date'])->diffInDays(Carbon::parse($validated['end_date'])) > 3652) {
@@ -41,7 +42,7 @@ class AnalysisController extends Controller
         $values = array_column($observations, 'rate');
         $sum = array_reduce($values, fn (string $carry, string $value) => bcadd($carry, $value, 12), '0');
         $absolute = bcsub($last['rate'], $first['rate'], 12);
-        $percent = bcdiv(bcmul($absolute, '100', 12), $first['rate'], 8);
+        $percent = Decimal::roundHalfUp(bcdiv(bcmul($absolute, '100', 12), $first['rate'], 20), 8);
 
         return response()->json([
             'data' => [
@@ -57,7 +58,7 @@ class AnalysisController extends Controller
                 'percent_change' => $percent,
                 'min_rate' => min($values),
                 'max_rate' => max($values),
-                'average_rate' => bcdiv($sum, (string) count($values), 12),
+                'average_rate' => Decimal::roundHalfUp(bcdiv($sum, (string) count($values), 20), 12),
                 'observations' => count($values),
             ],
             'meta' => ['source' => 'Frankfurter', 'stale' => $result['stale']],

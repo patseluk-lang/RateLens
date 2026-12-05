@@ -80,7 +80,7 @@ return Application::configure(basePath: dirname(__DIR__))
                     'code' => $code,
                     'message' => $status >= 500 ? 'The request could not be completed.' : ($exception->getMessage() ?: 'The request could not be completed.'),
                 ],
-            ], $status);
+            ], $status, $exception->getHeaders());
         });
 
         $exceptions->render(function (Throwable $exception, Request $request) {

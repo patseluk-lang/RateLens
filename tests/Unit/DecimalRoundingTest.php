@@ -17,4 +17,10 @@ class DecimalRoundingTest extends TestCase
     {
         $this->assertSame('2', Decimal::roundHalfUp('1.5', 0));
     }
+
+    public function test_negative_values_round_away_from_zero(): void
+    {
+        $this->assertSame('-1.24', Decimal::roundHalfUp('-1.235', 2));
+        $this->assertSame('-1.23', Decimal::roundHalfUp('-1.2349', 2));
+    }
 }

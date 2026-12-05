@@ -256,13 +256,27 @@ class RateLensApiTest extends TestCase
             ->assertJsonPath('meta.stale', true);
     }
 
-    public function test_future_date_is_rejected(): void
+    public function test_date_later_than_tomorrow_is_rejected(): void
     {
-        $tomorrow = now()->addDay()->toDateString();
+        $dayAfterTomorrow = now()->addDays(2)->toDateString();
 
-        $this->getJson("/api/v1/rates/historical?date={$tomorrow}&base=EUR")
+        $this->getJson("/api/v1/rates/historical?date={$dayAfterTomorrow}&base=EUR")
             ->assertUnprocessable()
             ->assertJsonPath('error.code', 'VALIDATION_ERROR');
+    }
+
+    public function test_tomorrow_is_accepted_because_some_banks_publish_next_day_rates(): void
+    {
+        $tomorrow = now()->addDay()->toDateString();
+        Http::fake([
+            'https://api.frankfurter.dev/v2/rates*' => Http::response([
+                ['date' => $tomorrow, 'base' => 'EUR', 'quote' => 'USD', 'rate' => 1.0822],
+            ]),
+        ]);
+
+        $this->getJson("/api/v1/rates/historical?date={$tomorrow}&base=EUR&symbols=USD")
+            ->assertOk()
+            ->assertJsonPath('data.rate_dates.USD', $tomorrow);
     }
 
     public function test_timeseries_longer_than_ten_years_is_rejected_without_calling_provider(): void
@@ -303,5 +317,42 @@ class RateLensApiTest extends TestCase
             ->assertJsonPath('data.rates.USD', '1.164500000000');
 
         Http::assertSentCount(1);
+    }
+
+    public function test_analysis_rounds_a_falling_rate_half_up(): void
+    {
+        Http::fake([
+            'https://api.frankfurter.dev/v2/rates*' => Http::response([
+                ['date' => '2025-11-03', 'base' => 'EUR', 'quote' => 'USD', 'rate' => 1.5],
+                ['date' => '2025-11-04', 'base' => 'EUR', 'quote' => 'USD', 'rate' => 1.4],
+                ['date' => '2025-11-05', 'base' => 'EUR', 'quote' => 'USD', 'rate' => 1.4],
+            ]),
+        ]);
+
+        // -0.1 / 1.5 * 100 = -6.666... ; (1.5 + 1.4 + 1.4) / 3 = 1.4333...
+        $this->getJson('/api/v1/analysis/change?base=EUR&quote=USD&start_date=2025-11-03&end_date=2025-11-05')
+            ->assertOk()
+            ->assertJsonPath('data.absolute_change', '-0.100000000000')
+            ->assertJsonPath('data.percent_change', '-6.66666667')
+            ->assertJsonPath('data.average_rate', '1.433333333333');
+    }
+
+    public function test_rate_limit_returns_documented_error_with_retry_after(): void
+    {
+        Http::fake([
+            'https://api.frankfurter.dev/v2/currencies*' => Http::response([
+                ['iso_code' => 'EUR', 'name' => 'Euro'],
+            ]),
+        ]);
+
+        for ($i = 0; $i < 60; $i++) {
+            $this->getJson('/api/v1/currencies')->assertOk();
+        }
+
+        $this->getJson('/api/v1/currencies')
+            ->assertStatus(429)
+            ->assertJsonPath('error.code', 'RATE_LIMITED')
+            ->assertHeader('Retry-After')
+            ->assertHeader('X-RateLimit-Limit', '60');
     }
 }
